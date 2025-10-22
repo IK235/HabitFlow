@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(mkdir:*)",
+      "Read(//Users/ikbalerdal/Documents/HabitFlow/**)",
+      "Bash(xcodebuild:*)",
+      "Bash(timeout 30 xcodebuild:*)",
+      "Bash(swift:*)",
+      "Bash(grep:*)",
+      "Bash(timeout 60 xcodebuild:*)",
+      "Bash(timeout 90 xcodebuild:*)",
+      "Bash(find:*)",
+      "Read(//var/folders/w9/dj2hmpgd61j6b38rcwhpszzc0000gn/T/TemporaryItems/NSIRD_screencaptureui_jzorrQ/**)",
+      "Read(//var/folders/w9/dj2hmpgd61j6b38rcwhpszzc0000gn/T/TemporaryItems/NSIRD_screencaptureui_In9SiF/**)",
+      "Read(//Users/ikbalerdal/Desktop/**)",
+      "WebSearch",
+      "Bash(awk:*)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}

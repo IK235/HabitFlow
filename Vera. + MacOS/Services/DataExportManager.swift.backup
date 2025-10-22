@@ -1,0 +1,681 @@
+import Foundation
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor
+class DataExportManager: ObservableObject {
+    static let shared = DataExportManager()
+    
+    @Published var exportState: ExportState = .idle
+    @Published var exportProgress: Double = 0
+    
+    enum ExportState: Equatable {
+        case idle
+        case exporting
+        case completed(URL)
+        case failed(String)
+        
+        static func == (lhs: ExportState, rhs: ExportState) -> Bool {
+            switch (lhs, rhs) {
+            case (.idle, .idle), (.exporting, .exporting):
+                return true
+            case (.completed(let url1), .completed(let url2)):
+                return url1 == url2
+            case (.failed(let error1), .failed(let error2)):
+                return error1 == error2
+            default:
+                return false
+            }
+        }
+    }
+    
+    enum ExportFormat {
+        case csv
+        case json
+        case pdf
+        
+        var fileExtension: String {
+            switch self {
+            case .csv: return "csv"
+            case .json: return "json"
+            case .pdf: return "pdf"
+            }
+        }
+        
+        var displayName: String {
+            switch self {
+            case .csv: return "CSV Spreadsheet"
+            case .json: return "JSON Data"
+            case .pdf: return "PDF Report"
+            }
+        }
+        
+        var icon: String {
+            switch self {
+            case .csv: return "tablecells"
+            case .json: return "curlybraces"
+            case .pdf: return "doc.fill"
+            }
+        }
+        
+        var description: String {
+            switch self {
+            case .csv: return "Perfect for Excel, Google Sheets, or Numbers"
+            case .json: return "Raw data for developers or advanced analysis"
+            case .pdf: return "Beautiful formatted report for sharing"
+            }
+        }
+    }
+    
+    private init() {}
+    
+    func exportHabits(format: ExportFormat, habits: [Habit]) async {
+        exportState = .exporting
+        exportProgress = 0
+        
+        do {
+            let fileName = generateFileName(format: format)
+            let fileURL = getDocumentsDirectory().appendingPathComponent(fileName)
+            
+            await updateProgress(0.2)
+            
+            switch format {
+            case .csv:
+                try await exportToCSV(habits: habits, fileURL: fileURL)
+            case .json:
+                try await exportToJSON(habits: habits, fileURL: fileURL)
+            case .pdf:
+                try await exportToPDF(habits: habits, fileURL: fileURL)
+            }
+            
+            await updateProgress(1.0)
+            exportState = .completed(fileURL)
+            
+        } catch {
+            exportState = .failed(error.localizedDescription)
+        }
+    }
+    
+    private func exportToCSV(habits: [Habit], fileURL: URL) async throws {
+        var csvContent = "Habit Name,Category,Created Date,Current Streak,Longest Streak,Total Completions,Scheduled Days,Last Completed\n"
+        
+        let formatter = DateFormatter()
+        formatter.dateStyle = .short
+        formatter.timeStyle = .none
+        
+        for (index, habit) in habits.enumerated() {
+            let row = [
+                habit.name.csvEscaped,
+                habit.category.rawValue.csvEscaped,
+                formatter.string(from: habit.createdAt).csvEscaped,
+                String(habit.currentStreak),
+                String(habit.longestStreak),
+                String(habit.totalCompletions),
+                habit.scheduledDays.map(\.shortName).joined(separator: ";").csvEscaped,
+                habit.lastCompletedDate.map { formatter.string(from: $0) }?.csvEscaped ?? ""
+            ].joined(separator: ",")
+            
+            csvContent += row + "\n"
+            
+            await updateProgress(0.2 + (0.6 * Double(index) / Double(habits.count)))
+        }
+        
+        // Add completions data
+        csvContent += "\n\nHabit Completions\n"
+        csvContent += "Habit Name,Completion Date,Time Taken (minutes),Notes\n"
+        
+        for habit in habits {
+            for completion in habit.completions {
+                let row = [
+                    habit.name.csvEscaped,
+                    formatter.string(from: completion.date).csvEscaped,
+                    String(Int(completion.completionTime / 60)),
+                    completion.note?.csvEscaped ?? ""
+                ].joined(separator: ",")
+                
+                csvContent += row + "\n"
+            }
+        }
+        
+        try csvContent.write(to: fileURL, atomically: true, encoding: .utf8)
+        await updateProgress(0.9)
+    }
+    
+    private func exportToJSON(habits: [Habit], fileURL: URL) async throws {
+        let exportData = HabitExportData(
+            exportDate: Date(),
+            version: "1.0",
+            habits: habits.map { habit in
+                HabitExportItem(
+                    id: habit.id.uuidString,
+                    name: habit.name,
+                    category: habit.category.rawValue,
+                    createdDate: habit.createdAt,
+                    currentStreak: habit.currentStreak,
+                    longestStreak: habit.longestStreak,
+                    totalCompletions: habit.totalCompletions,
+                    scheduledDays: habit.scheduledDays.map(\.rawValue),
+                    reminderTime: habit.reminderTime,
+                    targetCount: habit.targetCount,
+                    iconName: habit.iconName,
+                    color: habit.color,
+                    lastCompletedDate: habit.lastCompletedDate,
+                    completions: habit.completions.map { completion in
+                        CompletionExportItem(
+                            id: completion.id.uuidString,
+                            date: completion.date,
+                            completionTime: completion.completionTime,
+                            note: completion.note
+                        )
+                    }
+                )
+            }
+        )
+        
+        await updateProgress(0.5)
+        
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        
+        let jsonData = try encoder.encode(exportData)
+        try jsonData.write(to: fileURL)
+        
+        await updateProgress(0.9)
+    }
+    
+    private func exportToPDF(habits: [Habit], fileURL: URL) async throws {
+        // For now, create a detailed text report
+        // In a full implementation, you'd use PDFKit to create a proper PDF
+        let reportGenerator = HabitReportGenerator()
+        let pdfData = try await reportGenerator.generatePDFReport(habits: habits)
+        try pdfData.write(to: fileURL)
+        
+        await updateProgress(0.9)
+    }
+    
+    private func updateProgress(_ progress: Double) async {
+        exportProgress = progress
+        try? await Task.sleep(nanoseconds: 100_000_000) // 0.1 second delay for smooth animation
+    }
+    
+    private func generateFileName(format: ExportFormat) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd_HH-mm"
+        let timestamp = formatter.string(from: Date())
+        return "Rytm_Export_\(timestamp).\(format.fileExtension)"
+    }
+    
+    private func getDocumentsDirectory() -> URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+    
+    func shareFile(_ url: URL) -> some View {
+        ShareSheet(activityItems: [url])
+    }
+}
+
+// MARK: - Export Data Models
+struct HabitExportData: Codable {
+    let exportDate: Date
+    let version: String
+    let habits: [HabitExportItem]
+}
+
+struct HabitExportItem: Codable {
+    let id: String
+    let name: String
+    let category: String
+    let createdDate: Date
+    let currentStreak: Int
+    let longestStreak: Int
+    let totalCompletions: Int
+    let scheduledDays: [String]
+    let reminderTime: Date?
+    let targetCount: Int?
+    let iconName: String
+    let color: String
+    let lastCompletedDate: Date?
+    let completions: [CompletionExportItem]
+}
+
+struct CompletionExportItem: Codable {
+    let id: String
+    let date: Date
+    let completionTime: TimeInterval
+    let note: String?
+}
+
+// MARK: - PDF Report Generator
+class HabitReportGenerator {
+    func generatePDFReport(habits: [Habit]) async throws -> Data {
+        // This is a simplified implementation
+        // In a real app, you'd use PDFKit or a similar library
+        
+        let formatter = DateFormatter()
+        formatter.dateStyle = .full
+        
+        var report = """
+        Rytm PROGRESS REPORT
+        Generated on \(formatter.string(from: Date()))
+        
+        ═══════════════════════════════════════════
+        
+        SUMMARY
+        • Total Active Habits: \(habits.count)
+        • Total Completions: \(habits.reduce(0) { $0 + $1.totalCompletions })
+        • Best Current Streak: \(habits.map(\.currentStreak).max() ?? 0) days
+        • Average Completion Rate: \(calculateAverageCompletionRate(habits: habits))%
+        
+        ═══════════════════════════════════════════
+        
+        HABIT DETAILS
+        
+        """
+        
+        for habit in habits {
+            report += """
+            
+            📌 \(habit.name.uppercased())
+            Category: \(habit.category.rawValue.capitalized)
+            Created: \(formatter.string(from: habit.createdAt))
+            Current Streak: \(habit.currentStreak) days
+            Longest Streak: \(habit.longestStreak) days
+            Total Completions: \(habit.totalCompletions)
+            Schedule: \(habit.scheduledDays.map(\.shortName).joined(separator: ", "))
+            
+            Recent Progress:
+            \(generateProgressChart(for: habit))
+            
+            ───────────────────────────────────────
+            
+            """
+        }
+        
+        report += """
+        
+        ═══════════════════════════════════════════
+        
+        INSIGHTS & RECOMMENDATIONS
+        
+        🎯 Best Performing Category: \(getBestCategory(habits: habits))
+        📈 Improvement Opportunity: \(getImprovementSuggestion(habits: habits))
+        🏆 Achievement Unlocked: \(getAchievement(habits: habits))
+        
+        Keep building those habits! Every small step counts.
+        
+        Generated by Rytm - Your Personal Habit Companion
+        """
+        
+        return Data(report.utf8)
+    }
+    
+    private func calculateAverageCompletionRate(habits: [Habit]) -> Int {
+        guard !habits.isEmpty else { return 0 }
+        
+        let totalDaysActive = habits.reduce(0) { total, habit in
+            let daysActive = max(1, Calendar.current.numberOfDaysBetween(habit.createdAt, and: Date()))
+            return total + daysActive
+        }
+        
+        let totalCompletions = habits.reduce(0) { $0 + $1.totalCompletions }
+        return Int((Double(totalCompletions) / Double(totalDaysActive)) * 100)
+    }
+    
+    private func generateProgressChart(for habit: Habit) -> String {
+        let last7Days = Array((0..<7).map { Date().addingTimeInterval(-TimeInterval($0 * 24 * 60 * 60)) }.reversed())
+        var chart = ""
+        
+        for (index, date) in last7Days.enumerated() {
+            let isCompleted = habit.completions.contains { completion in
+                Calendar.current.isDate(completion.date, inSameDayAs: date)
+            }
+            
+            let dayString = DateFormatter().string(from: date).prefix(3)
+            chart += "\(dayString): \(isCompleted ? "✓" : "○")"
+            if index < last7Days.count - 1 { chart += " | " }
+        }
+        
+        return chart
+    }
+    
+    private func getBestCategory(habits: [Habit]) -> String {
+        let categoryCompletions = Dictionary(grouping: habits, by: \.category)
+            .mapValues { habits in
+                habits.reduce(0) { $0 + $1.totalCompletions }
+            }
+        
+        return categoryCompletions.max(by: { $0.value < $1.value })?.key.rawValue.capitalized ?? "All categories"
+    }
+    
+    private func getImprovementSuggestion(habits: [Habit]) -> String {
+        let suggestions = [
+            "Consider tracking your habits at the same time each day",
+            "Try pairing a new habit with an existing routine",
+            "Focus on consistency over perfection",
+            "Celebrate small wins to maintain motivation"
+        ]
+        return suggestions.randomElement()!
+    }
+    
+    private func getAchievement(habits: [Habit]) -> String {
+        let totalCompletions = habits.reduce(0) { $0 + $1.totalCompletions }
+        
+        switch totalCompletions {
+        case 0..<10: return "First Steps Champion"
+        case 10..<50: return "Consistency Builder" 
+        case 50..<100: return "Habit Warrior"
+        case 100..<500: return "Transformation Master"
+        default: return "Legendary Habit Builder"
+        }
+    }
+}
+
+// MARK: - Share Sheet
+struct ShareSheet: UIViewControllerRepresentable {
+    let activityItems: [Any]
+    
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+    
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - Data Export View
+struct DataExportView: View {
+    @StateObject private var exportManager = DataExportManager.shared
+    @StateObject private var habitManager = HabitManager.shared
+    @StateObject private var subscriptionManager = SubscriptionManager.shared
+    
+    @State private var selectedFormat: DataExportManager.ExportFormat = .csv
+    @State private var showingShareSheet = false
+    @State private var exportedFileURL: URL?
+    
+    var body: some View {
+        VStack(spacing: LayoutConstants.spacingL) {
+            if subscriptionManager.hasAccess(to: .dataExport) {
+                exportContent
+            } else {
+                PremiumGate(feature: .dataExport)
+            }
+        }
+        .sheet(isPresented: $showingShareSheet) {
+            if let url = exportedFileURL {
+                exportManager.shareFile(url)
+            }
+        }
+    }
+    
+    private var exportContent: some View {
+        VStack(spacing: LayoutConstants.spacingL) {
+            NotionSectionHeader(
+                "Export Your Data",
+                subtitle: "Download your habit data in your preferred format"
+            )
+            
+            // Format Selection
+            VStack(alignment: .leading, spacing: LayoutConstants.spacingM) {
+                Text("Choose Format")
+                    .font(.headline)
+                    .fontWeight(.semibold)
+                    .foregroundColor(Color.textPrimary)
+                
+                VStack(spacing: LayoutConstants.spacingS) {
+                    ForEach([DataExportManager.ExportFormat.csv, .json, .pdf], id: \.self) { format in
+                        FormatSelectionCard(
+                            format: format,
+                            isSelected: selectedFormat == format
+                        ) {
+                            selectedFormat = format
+                        }
+                    }
+                }
+            }
+            
+            // Export Stats
+            exportStatsSection
+            
+            // Export Button
+            exportButton
+            
+            // Export Progress
+            if case .exporting = exportManager.exportState {
+                exportProgressView
+            }
+            
+            // Export Result
+            if case .completed(let url) = exportManager.exportState {
+                exportCompletedView(url: url)
+            } else if case .failed(let error) = exportManager.exportState {
+                exportFailedView(error: error)
+            }
+        }
+        .padding(.horizontal, LayoutConstants.horizontalMargin)
+    }
+    
+    private var exportStatsSection: some View {
+        NotionCard {
+            VStack(alignment: .leading, spacing: LayoutConstants.spacingM) {
+                Text("What you'll get")
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                    .foregroundColor(Color.textPrimary)
+                
+                VStack(alignment: .leading, spacing: LayoutConstants.spacingS) {
+                    StatRow(label: "Habits", value: "\(habitManager.habits.count)")
+                    StatRow(label: "Total Completions", value: "\(habitManager.totalLifetimeCompletions)")
+                    StatRow(label: "Data Points", value: "\(habitManager.habits.flatMap(\.completions).count)")
+                    StatRow(label: "Date Range", value: dateRangeText)
+                }
+            }
+        }
+    }
+    
+    private var dateRangeText: String {
+        let earliest = habitManager.habits.map(\.createdAt).min()
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        
+        if let earliest = earliest {
+            return "\(formatter.string(from: earliest)) - \(formatter.string(from: Date()))"
+        } else {
+            return "No data yet"
+        }
+    }
+    
+    private var exportButton: some View {
+        Button(action: {
+            Task {
+                await exportManager.exportHabits(format: selectedFormat, habits: habitManager.habits)
+            }
+        }) {
+            HStack {
+                Image(systemName: "square.and.arrow.up")
+                Text("Export \(selectedFormat.displayName)")
+            }
+            .font(.headline)
+            .fontWeight(.semibold)
+            .foregroundColor(.black)
+            .frame(maxWidth: .infinity)
+            .frame(height: 50)
+            .background(Color.primary)
+            .cornerRadius(LayoutConstants.cornerRadiusLarge)
+        }
+        .buttonStyle(PlainButtonStyle())
+        .disabled(habitManager.habits.isEmpty || exportManager.exportState == .exporting)
+        .opacity(habitManager.habits.isEmpty ? 0.5 : 1.0)
+    }
+    
+    private var exportProgressView: some View {
+        VStack(spacing: LayoutConstants.spacingM) {
+            HStack {
+                ProgressView()
+                    .scaleEffect(0.8)
+                
+                Text("Exporting your data...")
+                    .font(.subheadline)
+                    .foregroundColor(Color.textSecondary)
+            }
+            
+            NotionProgressBar(
+                progress: exportManager.exportProgress,
+                color: .primary,
+                height: 8
+            )
+            .frame(height: 8)
+        }
+        .padding(LayoutConstants.spacingM)
+        .background(Color.surfacePrimary)
+        .cornerRadius(LayoutConstants.cornerRadiusMedium)
+    }
+    
+    private func exportCompletedView(url: URL) -> some View {
+        NotionCard {
+            VStack(spacing: LayoutConstants.spacingM) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 48))
+                    .foregroundColor(Color.secondary)
+                
+                Text("Export Complete!")
+                    .font(.headline)
+                    .fontWeight(.semibold)
+                    .foregroundColor(Color.textPrimary)
+                
+                Text("Your data has been exported successfully.")
+                    .font(.body)
+                    .foregroundColor(Color.textSecondary)
+                
+                Button(action: {
+                    exportedFileURL = url
+                    showingShareSheet = true
+                }) {
+                    HStack {
+                        Image(systemName: "square.and.arrow.up")
+                        Text("Share File")
+                    }
+                    .font(.subheadline)
+                    .fontWeight(.medium)
+                    .foregroundColor(.black)
+                    .padding(.horizontal, LayoutConstants.spacingL)
+                    .padding(.vertical, LayoutConstants.spacingS)
+                    .background(Color.secondary)
+                    .cornerRadius(LayoutConstants.cornerRadiusMedium)
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+        }
+    }
+    
+    private func exportFailedView(error: String) -> some View {
+        NotionCard {
+            VStack(spacing: LayoutConstants.spacingM) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 48))
+                    .foregroundColor(Color.warning)
+                
+                Text("Export Failed")
+                    .font(.headline)
+                    .fontWeight(.semibold)
+                    .foregroundColor(Color.textPrimary)
+                
+                Text(error)
+                    .font(.body)
+                    .foregroundColor(Color.textSecondary)
+                    .multilineTextAlignment(.center)
+                
+                Button(action: {
+                    exportManager.exportState = .idle
+                }) {
+                    Text("Try Again")
+                        .font(.subheadline)
+                        .fontWeight(.medium)
+                        .foregroundColor(Color.primary)
+                        .padding(.horizontal, LayoutConstants.spacingL)
+                        .padding(.vertical, LayoutConstants.spacingS)
+                        .background(Color.primary.opacity(0.1))
+                        .cornerRadius(LayoutConstants.cornerRadiusMedium)
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+        }
+    }
+}
+
+struct FormatSelectionCard: View {
+    let format: DataExportManager.ExportFormat
+    let isSelected: Bool
+    let action: () -> Void
+    
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: LayoutConstants.spacingM) {
+                Image(systemName: format.icon)
+                    .font(.title3)
+                    .foregroundColor(format == .pdf ? Color.warning : Color.primary)
+                    .frame(width: 32)
+                
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(format.displayName)
+                        .font(.body)
+                        .fontWeight(.medium)
+                        .foregroundColor(Color.textPrimary)
+                    
+                    Text(format.description)
+                        .font(.caption)
+                        .foregroundColor(Color.textSecondary)
+                }
+                
+                Spacer()
+                
+                Circle()
+                    .fill(isSelected ? Color.primary : Color.clear)
+                    .frame(width: 20, height: 20)
+                    .overlay(
+                        Circle()
+                            .stroke(Color.primary, lineWidth: 2)
+                    )
+            }
+            .padding(LayoutConstants.spacingM)
+            .background(isSelected ? Color.primary.opacity(0.05) : Color.surfacePrimary)
+            .cornerRadius(LayoutConstants.cornerRadiusMedium)
+            .overlay(
+                RoundedRectangle(cornerRadius: LayoutConstants.cornerRadiusMedium)
+                    .stroke(isSelected ? Color.primary : Color.surfaceSecondary, lineWidth: 1)
+            )
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+}
+
+struct StatRow: View {
+    let label: String
+    let value: String
+    
+    var body: some View {
+        HStack {
+            Text(label)
+                .font(.body)
+                .foregroundColor(Color.textSecondary)
+            
+            Spacer()
+            
+            Text(value)
+                .font(.body)
+                .fontWeight(.medium)
+                .foregroundColor(Color.textPrimary)
+        }
+    }
+}
+
+// MARK: - String CSV Extension
+extension String {
+    var csvEscaped: String {
+        if self.contains(",") || self.contains("\"") || self.contains("\n") {
+            return "\"" + self.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        return self
+    }
+}
+
+// Preview moved to SettingsView.swift
